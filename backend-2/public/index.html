@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI File Extractor</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --border:#334155; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+    header { padding: 1.25rem 2rem; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; }
+    header h1 { margin:0; font-size:1.25rem; }
+    main { padding: 1.5rem 2rem; max-width: 1200px; margin:0 auto; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.25rem; margin-bottom:1.25rem; }
+    label.file { display:inline-flex; align-items:center; gap:.5rem; padding:.6rem 1rem; background:var(--accent); color:#0f172a; border-radius:8px; cursor:pointer; font-weight:600; }
+    label.file input { display:none; }
+    button { background:var(--accent); color:#0f172a; border:none; padding:.6rem 1rem; border-radius:8px; font-weight:600; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .row { display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; }
+    .muted { color:var(--muted); font-size:.9rem; }
+    .error { color:#f87171; margin-top:.5rem; }
+    table { width:100%; border-collapse: collapse; margin-top:1rem; font-size:.9rem; }
+    th, td { border:1px solid var(--border); padding:.5rem .75rem; text-align:left; vertical-align:top; }
+    th { background:#0b1220; position:sticky; top:0; }
+    .scroll { overflow:auto; max-height:60vh; }
+    h2 { margin:.25rem 0 1rem; font-size:1.1rem; }
+    h3 { margin:1rem 0 .5rem; font-size:1rem; color:var(--accent); }
+    .tag { display:inline-block; background:#0b1220; padding:.15rem .5rem; border-radius:999px; font-size:.75rem; color:var(--muted); border:1px solid var(--border); }
+    ul.history { list-style:none; padding:0; margin:0; }
+    ul.history li { padding:.6rem .75rem; border:1px solid var(--border); border-radius:8px; margin-bottom:.5rem; display:flex; justify-content:space-between; gap:.5rem; cursor:pointer; }
+    ul.history li:hover { border-color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AI File Extractor</h1>
+    <span class="muted">PDF / CSV / XLSX &rarr; Gemini &rarr; Firestore</span>
+  </header>
+  <main>
+    <section class="card">
+      <h2>Upload a file</h2>
+      <div class="row">
+        <label class="file">
+          <input id="file" type="file" accept=".pdf,.csv,.xls,.xlsx" />
+          Choose file
+        </label>
+        <span id="filename" class="muted">No file selected</span>
+        <button id="uploadBtn" disabled>Upload &amp; Extract</button>
+      </div>
+      <div id="status" class="muted" style="margin-top:.75rem;"></div>
+      <div id="error" class="error"></div>
+    </section>
+
+    <section class="card">
+      <h2>Extracted data</h2>
+      <div id="result" class="muted">Nothing yet. Upload a file or pick one from history.</div>
+    </section>
+
+    <section class="card">
+      <h2>History</h2>
+      <button id="refreshBtn" style="margin-bottom:.75rem;">Refresh</button>
+      <ul id="history" class="history"></ul>
+    </section>
+  </main>
+
+  <script>
+    const fileInput = document.getElementById('file');
+    const fileName = document.getElementById('filename');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const statusEl = document.getElementById('status');
+    const errorEl = document.getElementById('error');
+    const resultEl = document.getElementById('result');
+    const historyEl = document.getElementById('history');
+    const refreshBtn = document.getElementById('refreshBtn');
+
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files[0];
+      fileName.textContent = f ? `${f.name} (${(f.size/1024).toFixed(1)} KB)` : 'No file selected';
+      uploadBtn.disabled = !f;
+    });
+
+    uploadBtn.addEventListener('click', async () => {
+      const f = fileInput.files[0];
+      if (!f) return;
+      errorEl.textContent = '';
+      statusEl.textContent = 'Uploading and calling Gemini... this can take a few seconds.';
+      uploadBtn.disabled = true;
+      try {
+        const fd = new FormData();
+        fd.append('file', f);
+        const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
+        const json = await res.json();
+        if (!res.ok || !json.success) throw new Error(json.error?.message || 'Upload failed');
+        statusEl.textContent = 'Done.';
+        renderRecord(json.data);
+        loadHistory();
+      } catch (e) {
+        errorEl.textContent = e.message;
+        statusEl.textContent = '';
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+
+    refreshBtn.addEventListener('click', loadHistory);
+
+    async function loadHistory() {
+      try {
+        const res = await fetch('/api/files');
+        const json = await res.json();
+        if (!json.success) throw new Error('Failed to list');
+        historyEl.innerHTML = '';
+        for (const item of json.data) {
+          const li = document.createElement('li');
+          li.innerHTML = `<span><strong>${escapeHtml(item.fileName)}</strong> <span class="tag">${item.kind}</span></span><span class="muted">${new Date(item.createdAt).toLocaleString()}</span>`;
+          li.addEventListener('click', () => openRecord(item.id));
+          historyEl.appendChild(li);
+        }
+        if (!json.data.length) historyEl.innerHTML = '<li class="muted">No uploads yet.</li>';
+      } catch (e) {
+        historyEl.innerHTML = `<li class="error">${e.message}</li>`;
+      }
+    }
+
+    async function openRecord(id) {
+      resultEl.textContent = 'Loading...';
+      const res = await fetch('/api/files/' + id);
+      const json = await res.json();
+      if (!json.success) { resultEl.textContent = json.error?.message || 'Failed'; return; }
+      renderRecord(json.data);
+    }
+
+    function renderRecord(data) {
+      const ex = data.extraction || {};
+      const tables = ex.tables && ex.tables.length ? ex.tables : [{ name: ex.title || 'Data', columns: ex.columns || [], rows: ex.rows || [] }];
+      const parts = [];
+      parts.push(`<h3>${escapeHtml(ex.title || data.fileName)}</h3>`);
+      if (ex.summary) parts.push(`<p class="muted">${escapeHtml(ex.summary)}</p>`);
+      if (data.storage?.downloadUrl) parts.push(`<p><a href="${data.storage.downloadUrl}" target="_blank" rel="noopener">Download original file</a></p>`);
+      for (const t of tables) {
+        parts.push(`<h3>${escapeHtml(t.name || 'Table')}</h3>`);
+        parts.push(renderTable(t.columns || [], t.rows || []));
+      }
+      resultEl.innerHTML = parts.join('');
+    }
+
+    function renderTable(columns, rows) {
+      if (!columns.length) return '<p class="muted">No columns returned.</p>';
+      const head = `<thead><tr>${columns.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>`;
+      const body = `<tbody>${rows.map(r => `<tr>${columns.map(c => `<td>${escapeHtml(formatCell(r?.[c]))}</td>`).join('')}</tr>`).join('')}</tbody>`;
+      return `<div class="scroll"><table>${head}${body}</table></div>`;
+    }
+
+    function formatCell(v) {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'object') return JSON.stringify(v);
+      return String(v);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    loadHistory();
+  </script>
+</body>
+</html>
